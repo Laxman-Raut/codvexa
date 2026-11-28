@@ -1,5 +1,6 @@
 import { tool } from "@langchain/core/tools";
 import { createFile, createFolder, deleteFile, getFile, getTree, updateFile } from "../utils/fetchFileApis.js";
+import { installProjectDependencies } from "../utils/terminalApi.js";
 import z from "zod/v3";
 
 const MAX_CONTENT_CHARS = 50000;
@@ -17,7 +18,7 @@ const compactTree = (items = []) => {
     }));
 };
 
-export const filetools = ({ projectId, userId }) => {
+export const filetools = ({ projectId, userId, sessionCookie }) => {
     const getTreeTool = tool(
         async () => {
             console.log("AI TOOL - getTREE");
@@ -291,10 +292,10 @@ RULES:
             name: "update_file",
             description: `Update an EXISTING FILE.
 RULES:
-1. Call get_file before updating.
+1. Read the complete current file before updating. Use the supplied open-editor buffer when this is the active file; otherwise call get_file.
 2. fileId must be an actual file ID from get_tree.
 3. NEVER use a folder ID.
-4. Send the complete updated file content, not just the changed part.
+4. Send the complete updated file content, preserving all unrelated code and behavior.
 5. Only pass name if the file should be renamed.
 6. Do not update files that do not exist.
 7. After a successful update, continue with the remaining work.
@@ -356,12 +357,46 @@ RULES:
         }
     );
 
+    const installDependenciesTool = tool(
+        async () => {
+            console.log("AI TOOL - installDependencies");
+
+            try {
+                const result = await installProjectDependencies(userId, projectId, sessionCookie);
+
+                return JSON.stringify({
+                    success: true,
+                    operation: "dependencies_installed",
+                    packageManager: result.packageManager || "npm",
+                    message: result.message || "Project dependencies installed."
+                });
+            } catch (err) {
+                return JSON.stringify({
+                    success: false,
+                    error: err.response?.data?.message || err.message || "Failed to install project dependencies."
+                });
+            }
+        },
+        {
+            name: "install_dependencies",
+            description: `Install npm dependencies for the current project in its terminal workspace.
+RULES:
+1. Finish creating or updating all project files before calling this tool.
+2. Call it after creating a new web app, or after creating/changing package.json or npm dependencies.
+3. It reads the root package.json and runs npm install automatically; it takes no arguments.
+4. Do not ask the user to run npm install.
+5. If it fails, use the returned error in your final response and never say dependencies were installed.`,
+            schema: z.object({})
+        }
+    );
+
     return [
         getTreeTool,
         getFileTool,
         createFileTool,
         createFolderTool,
         updateFileTool,
-        deleteFileTool
+        deleteFileTool,
+        installDependenciesTool
     ];
 };

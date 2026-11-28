@@ -5,7 +5,7 @@ const llm = new ChatOpenRouter({
   apiKey: process.env.OPENROUTER_API_KEY,
   model: "deepseek/deepseek-chat",
   temperature: 0,
-  maxTokens: 8192,
+  maxTokens: 4096,
 });
 
 export default llm;

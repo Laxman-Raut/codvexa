@@ -58,6 +58,7 @@ const normalizeEditorContext = (context) => {
     language: typeof context.language === "string" ? context.language.slice(0, 80) : "",
     content: typeof context.content === "string" ? context.content : "",
     selectedCode: typeof context.selectedCode === "string" ? context.selectedCode : "",
+    unsavedChanges: context.unsavedChanges === true,
   };
 };
 
@@ -190,9 +191,9 @@ export const buildProjectContext = async ({ userId, projectId, editorContext, me
     : [];
 
   const candidates = [
-    ...importedFiles,
     ...getRequestedPathCandidates(message, files),
     ...getManifestCandidates(files, activePath),
+    ...importedFiles,
     ...getKeywordCandidates(message, files),
   ];
   const seen = new Set([activeFile?.id].filter(Boolean));
@@ -236,6 +237,7 @@ export const buildProjectContext = async ({ userId, projectId, editorContext, me
             truncated: activeContent.length > MAX_EDITOR_FILE_CHARS,
             selectedCode: trustedEditor.selectedCode.slice(0, MAX_SELECTED_CODE_CHARS),
             selectionTruncated: trustedEditor.selectedCode.length > MAX_SELECTED_CODE_CHARS,
+            unsavedChanges: trustedEditor.unsavedChanges,
           },
         }
       : {}),
@@ -249,10 +251,21 @@ export const buildProjectContext = async ({ userId, projectId, editorContext, me
   }
 
   if (serialized.length > MAX_CONTEXT_CHARS && context.activeEditorFile) {
-    const allowed = Math.max(0, MAX_CONTEXT_CHARS - serialized.length + context.activeEditorFile.content.length);
-    context.activeEditorFile.content = context.activeEditorFile.content.slice(0, allowed);
-    context.activeEditorFile.truncated = true;
-    serialized = JSON.stringify(context);
+    while (serialized.length > MAX_CONTEXT_CHARS && context.activeEditorFile.selectedCode.length) {
+      const excess = serialized.length - MAX_CONTEXT_CHARS;
+      const allowed = Math.max(0, context.activeEditorFile.selectedCode.length - excess - 32);
+      context.activeEditorFile.selectedCode = context.activeEditorFile.selectedCode.slice(0, allowed);
+      context.activeEditorFile.selectionTruncated = true;
+      serialized = JSON.stringify(context);
+    }
+
+    while (serialized.length > MAX_CONTEXT_CHARS && context.activeEditorFile.content.length) {
+      const excess = serialized.length - MAX_CONTEXT_CHARS;
+      const allowed = Math.max(0, context.activeEditorFile.content.length - excess - 32);
+      context.activeEditorFile.content = context.activeEditorFile.content.slice(0, allowed);
+      context.activeEditorFile.truncated = true;
+      serialized = JSON.stringify(context);
+    }
   }
 
   return [

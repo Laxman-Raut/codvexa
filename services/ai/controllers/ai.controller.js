@@ -1,26 +1,38 @@
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { graph } from "../graph/graph.js";
+import { buildProjectContext } from "../utils/projectContext.js";
+
+const MAX_HISTORY_MESSAGES = 8;
+const MAX_HISTORY_CHARS = 12000;
 
 const buildHistory = (history) => {
   if (!Array.isArray(history)) {
     return [];
   }
 
-  const recents = history.slice(-6);
+  const validMessages = history.filter(
+    (item) =>
+      typeof item?.content === "string" &&
+      item.content.trim() &&
+      (item.role === "user" || item.role === "assistant"),
+  );
+  const selected = [];
+  let totalChars = 0;
 
-  return recents
-    .filter(
-      (recent) =>
-        recent?.content &&
-        (recent.role == "user" || recent.role == "assistant"),
-    )
-    .map((msg) => {
-      if (msg.role == "user") {
-        return new HumanMessage(msg.content);
-      } else {
-        return new AIMessage(msg.content);
-      }
-    });
+  for (let index = validMessages.length - 1; index >= 0; index -= 1) {
+    if (selected.length >= MAX_HISTORY_MESSAGES || totalChars >= MAX_HISTORY_CHARS) break;
+
+    const item = validMessages[index];
+    const content = item.content.slice(0, Math.min(6000, MAX_HISTORY_CHARS - totalChars));
+    if (!content.trim()) continue;
+
+    totalChars += content.length;
+    selected.unshift(
+      item.role === "user" ? new HumanMessage(content) : new AIMessage(content),
+    );
+  }
+
+  return selected;
 };
 
 const sendEvent = (res, type, data) => {
@@ -48,7 +60,7 @@ const getErrorMessage = (error) => {
     return "AI provider authentication failed. Check your API key.";
   }
   if (error?.status === 400) {
-    return "The AI provider rejected the request.";
+    return error?.error?.message || error?.message || "The AI provider rejected the request.";
   }
   return error?.message || "Something went wrong";
 };
@@ -58,7 +70,7 @@ export const chat = async (req, res) => {
   const controller = new AbortController();
 
   try {
-    const { projectId, message, history = [] } = req.body || {};
+    const { projectId, message, history = [], editorContext } = req.body || {};
     const userId = req.headers["x-user-id"];
 
     if (!userId) {
@@ -97,7 +109,23 @@ export const chat = async (req, res) => {
       message: "AI started",
     });
 
-    const graphData = graph({ projectId: projectId.trim(), userId });
+    const projectContext = await buildProjectContext({
+      projectId: projectId.trim(),
+      userId,
+      editorContext,
+      message: message.trim(),
+    });
+
+    if (desconected || res.writableEnded) {
+      return res.end();
+    }
+
+    const graphData = graph({
+      projectId: projectId.trim(),
+      userId,
+      sessionCookie: req.headers.cookie || "",
+      projectContext,
+    });
     const messages = buildHistory(history);
     messages.push(new HumanMessage(message.trim()));
 
