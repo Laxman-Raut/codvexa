@@ -1,5 +1,4 @@
 
-import { StateGraph, MessagesAnnotation, START } from "@langchain/langgraph";
 import { createExecutorAgent } from "../agents/executor.agent.js";
 
 export const graph = ({
@@ -7,11 +6,13 @@ export const graph = ({
   userId,
   sessionCookie,
   projectContext,
+  executionPlan,
 }) => {
   return createExecutorAgent({
     projectId,
     userId,
     sessionCookie,
     projectContext,
+    executionPlan,
   });
 };

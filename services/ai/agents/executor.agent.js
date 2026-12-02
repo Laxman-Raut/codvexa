@@ -74,6 +74,7 @@ export const createExecutorAgent = ({
   userId,
   sessionCookie,
   projectContext,
+  executionPlan,
 }) => {
   const tools = filetools({
     projectId,
@@ -87,6 +88,25 @@ export const createExecutorAgent = ({
     const modelMessages = [
       new SystemMessage(system_prompt),
     ];
+    if (executionPlan) {
+  modelMessages.push(
+    new SystemMessage(`
+You have received a development plan from Codvexa's Planner Agent.
+
+Follow the plan and implement its tasks using the available file tools.
+
+Development Plan:
+${JSON.stringify(executionPlan, null, 2)}
+
+Rules:
+- Follow task dependencies and execution order.
+- Inspect existing project files before modifying them.
+- Complete actual implementation, not just provide instructions.
+- Do not claim a task is complete unless its implementation succeeded.
+- Report any task that cannot be completed.
+`)
+  );
+}
 
     if (projectContext) {
       modelMessages.push(new HumanMessage(projectContext));

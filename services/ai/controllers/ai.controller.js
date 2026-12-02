@@ -1,7 +1,7 @@
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { graph } from "../graph/graph.js";
 import { buildProjectContext } from "../utils/projectContext.js";
-
+import { supervisorAgent } from "../agents/supervisor.agent.js";
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_CHARS = 12000;
 
@@ -117,10 +117,15 @@ export const chat = async (req, res) => {
     });
 
     if (desconected || res.writableEnded) {
-      return res.end();
-    }
+  return res.end();
+}
 
-    const graphData = graph({
+const supervisorResult = await supervisorAgent({
+  userMessage: message.trim(),
+  projectContext,
+});
+
+const graphData = graph({
       projectId: projectId.trim(),
       userId,
       sessionCookie: req.headers.cookie || "",
