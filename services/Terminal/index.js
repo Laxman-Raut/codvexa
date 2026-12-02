@@ -11,6 +11,7 @@ import os from "os";
 import path from "path";
 import fs from "fs/promises";
 import { watch } from "fs";
+import { spawn } from "child_process";
 import pty from "node-pty";
 
 const port = process.env.PORT || 8005;
@@ -63,6 +64,7 @@ const io = new Server(server, {
 });
 
 const sessions = new Map();
+const dependencyInstalls = new Map();
 
 io.use(async (socket, next) => {
   const cookie = socket.handshake.headers.cookie;
@@ -121,8 +123,8 @@ const safeName = (name) => {
   return name;
 };
 
-const workspace = (projectId) => {
-  return path.join(WORKSPACE_ROOT, String(projectId));
+const workspace = (projectId, userId) => {
+  return path.join(WORKSPACE_ROOT, String(userId), String(projectId));
 };
 
 const normaliseCols = (cols) => {
@@ -227,7 +229,7 @@ const collectFilePaths = (nodes, base = "", paths = new Set()) => {
 
 const syncProject = async (projectId, userId) => {
   const tree = await getTree(projectId, userId);
-  const root = workspace(projectId);
+  const root = workspace(projectId, userId);
   await fs.mkdir(root, { recursive: true });
   const nodes = projectNodes(tree);
   await writeNodes(nodes, root);
@@ -389,6 +391,156 @@ const syncPaths = async (session, relPaths) => {
 
   return changed;
 };
+
+const runNpmInstall = (cwd) =>
+  new Promise((resolve, reject) => {
+    let output = "";
+    let timedOut = false;
+    const child = spawn("npm", ["install", "--no-audit", "--no-fund"], {
+      cwd,
+      env: process.env,
+      shell: process.platform === "win32",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const appendOutput = (chunk) => {
+      output = `${output}${chunk}`.slice(-10000);
+    };
+
+    child.stdout.on("data", appendOutput);
+    child.stderr.on("data", appendOutput);
+
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, 5 * 60 * 1000);
+
+    child.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+
+    child.once("close", (code) => {
+      clearTimeout(timeout);
+      const installOutput = output.slice(-8000);
+
+      if (timedOut) {
+        reject(new Error(`npm install timed out after 5 minutes.\n${installOutput}`));
+      } else if (code !== 0) {
+        reject(new Error(`npm install exited with code ${code}.\n${installOutput}`));
+      } else {
+        resolve(installOutput);
+      }
+    });
+  });
+
+const installProjectDependencies = async (projectId, userId) => {
+  const key = `${userId}:${projectId}`;
+  const inProgress = dependencyInstalls.get(key);
+  if (inProgress) return inProgress;
+
+  const install = (async () => {
+    const tree = await getTree(projectId, userId);
+    const projectFiles = projectNodes(tree);
+    const hasRootManifest = projectFiles.some(
+      (node) => node.type === "file" && node.name === "package.json"
+    );
+    if (!hasRootManifest) {
+      throw new Error("No package.json was found at the project root. Create one before installing dependencies.");
+    }
+
+    const session = [...sessions.values()].find(
+      (item) => item.projectId === projectId && item.userId === userId
+    );
+
+    let root;
+    if (session) {
+      const syncTask = (session.syncQueue || Promise.resolve())
+        .catch(() => {})
+        .then(() => syncWorkspaceFromFileService(session));
+      session.syncQueue = syncTask;
+      await syncTask;
+      root = session.cwd;
+    } else {
+      ({ root } = await syncProject(projectId, userId));
+    }
+
+    const packageJsonPath = path.join(root, "package.json");
+    const manifest = await fs.readFile(packageJsonPath, "utf8").catch(() => null);
+    if (manifest === null) {
+      throw new Error("No package.json was found at the project root. Create one before installing dependencies.");
+    }
+
+    const lockPath = path.join(root, "package-lock.json");
+    const previousLock = await fs.readFile(lockPath, "utf8").catch(() => null);
+    await runNpmInstall(root);
+
+    if (!session) {
+      const updatedLock = await fs.readFile(lockPath, "utf8").catch(() => null);
+      if (updatedLock !== null && updatedLock !== previousLock) {
+        try {
+          await syncPaths({ projectId, userId, cwd: root }, ["package-lock.json"]);
+        } catch (error) {
+          console.warn("could not sync generated package-lock.json:", error.message);
+        }
+      }
+    }
+
+    return {
+      packageManager: "npm",
+      message: "npm dependencies installed successfully.",
+    };
+  })();
+
+  dependencyInstalls.set(key, install);
+  try {
+    return await install;
+  } finally {
+    if (dependencyInstalls.get(key) === install) dependencyInstalls.delete(key);
+  }
+};
+
+app.post("/install-dependencies", async (req, res) => {
+  const projectId = String(req.body?.projectId || "");
+  const userId = String(req.headers["x-user-id"] || "");
+  const cookie = req.headers.cookie;
+
+  if (!userId || !projectId || !/^[A-Za-z0-9_-]+$/.test(projectId)) {
+    return res.status(400).json({ message: "A valid user and project id are required." });
+  }
+
+  try {
+    if (!cookie) {
+      return res.status(401).json({ message: "An authenticated user session is required." });
+    }
+
+    const authResponse = await fetch(`${gatewayUrl}/api/me`, {
+      headers: { cookie },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!authResponse.ok) {
+      return res.status(401).json({ message: "The user session is not valid." });
+    }
+
+    const authenticatedUser = await authResponse.json();
+    const authenticatedUserId = String(
+      authenticatedUser.userId || authenticatedUser._id || authenticatedUser.id || ""
+    );
+    if (!authenticatedUserId || authenticatedUserId !== userId) {
+      return res.status(403).json({ message: "The user session does not match the project owner." });
+    }
+
+    const result = await installProjectDependencies(projectId, userId);
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    console.error("dependency installation failed:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Dependency installation failed.",
+    });
+  }
+});
 
 const startWatcher = (socket, session) => {
   const pending = new Set();

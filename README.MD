@@ -396,6 +396,8 @@ FRONTEND_URL=http://localhost:5173
 
 The browser connects directly to the Socket.IO service, so set `VITE_TERMINAL_URL` in the frontend to a URL reachable from the browser (for local development, `http://localhost:8005`). The service currently runs the shell as its operating system user; it does not isolate commands in Docker or a VM and should only be used in a trusted development environment.
 
+The AI service can call `POST /install-dependencies` with `{ "projectId": "..." }`, an `x-user-id` header, and the authenticated session cookie. The terminal service syncs the user's project into a user-scoped workspace and runs `npm install` when a root `package.json` exists. Installed `node_modules` stay in the terminal workspace and are excluded from project file sync.
+
 ---
 
 ## Shared Layer
@@ -599,6 +601,7 @@ PORT=8004
 MONGODB_URI=mongodb+srv://<username>:<password>@cluster0.mongodb.net/ai?appName=Cluster0
 REDIS_URL=redis://localhost:6379
 FILE_SERVICE_URI=http://localhost:8003
+TERMINAL_SERVICE_URI=http://localhost:8005
 OPENROUTER_API_KEY=sk-or-v1-your-openrouter-key
 ```
 
