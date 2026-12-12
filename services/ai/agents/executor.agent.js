@@ -89,11 +89,11 @@ export const createExecutorAgent = ({
       new SystemMessage(system_prompt),
     ];
     if (executionPlan) {
-  modelMessages.push(
-    new SystemMessage(`
-You have received a development plan from Codvexa's Planner Agent.
+      modelMessages.push(
+        new SystemMessage(`
+You have received a development plan from Codvexa's Planner Agent, assigned to you by the Supervisor Agent.
 
-Follow the plan and implement its tasks using the available file tools.
+Follow the plan and implement its tasks using the available file tools when changes are needed.
 
 Development Plan:
 ${JSON.stringify(executionPlan, null, 2)}
@@ -101,12 +101,13 @@ ${JSON.stringify(executionPlan, null, 2)}
 Rules:
 - Follow task dependencies and execution order.
 - Inspect existing project files before modifying them.
-- Complete actual implementation, not just provide instructions.
+- For coding or implementation requests, complete the actual implementation using the file tools rather than only providing instructions.
+- For purely informational questions or explanations, answer clearly without modifying files.
 - Do not claim a task is complete unless its implementation succeeded.
 - Report any task that cannot be completed.
 `)
-  );
-}
+      );
+    }
 
     if (projectContext) {
       modelMessages.push(new HumanMessage(projectContext));

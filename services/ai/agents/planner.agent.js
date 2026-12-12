@@ -35,29 +35,89 @@ Return this structure:
 }
 `;
 
-export const plannerAgent = async ({ userMessage, projectContext }) => {
-  const response = await llm.invoke([
-    new SystemMessage(plannerPrompt),
-    new HumanMessage(`
+const parsePlannerResponse = (rawContent, userMessage) => {
+  const fencedMatch = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fencedMatch ? fencedMatch[1] : rawContent).trim();
+
+  const tryParse = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed = tryParse(candidate);
+
+  if (!parsed) {
+    const firstBrace = candidate.indexOf("{");
+    const lastBrace = candidate.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      parsed = tryParse(candidate.slice(firstBrace, lastBrace + 1));
+    }
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    return {
+      projectType: "Project Request",
+      techStack: [],
+      tasks: [
+        {
+          id: 1,
+          title: "Handle user request",
+          description: userMessage,
+          agent: "general",
+          dependsOn: [],
+        },
+      ],
+    };
+  }
+
+  const tasks = Array.isArray(parsed.tasks)
+    ? parsed.tasks.map((task, idx) => ({
+        id: task?.id ?? idx + 1,
+        title: typeof task?.title === "string" && task.title.trim() ? task.title.trim() : `Task ${idx + 1}`,
+        description: typeof task?.description === "string" ? task.description : "",
+        agent: typeof task?.agent === "string" && task.agent.trim() ? task.agent.trim() : "general",
+        dependsOn: Array.isArray(task?.dependsOn) ? task.dependsOn : [],
+      }))
+    : [];
+
+  return {
+    projectType:
+      typeof parsed.projectType === "string" && parsed.projectType.trim()
+        ? parsed.projectType.trim()
+        : "Project Task",
+    techStack: Array.isArray(parsed.techStack)
+      ? parsed.techStack.filter((item) => typeof item === "string" && item.trim())
+      : [],
+    tasks,
+  };
+};
+
+export const plannerAgent = async ({ userMessage, projectContext, signal }) => {
+  const response = await llm.invoke(
+    [
+      new SystemMessage(plannerPrompt),
+      new HumanMessage(`
 User Request:
 ${userMessage}
 
 Existing Project Context:
 ${projectContext || "No existing project context available."}
-`)
-  ]);
+`),
+    ],
+    signal ? { signal } : undefined
+  );
 
- const content = response.content;
+  const content = response.content;
 
-const rawContent =
-  typeof content === "string"
-    ? content
-    : content.map(item => item.text || "").join("");
+  const rawContent =
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content.map((item) => item?.text || "").join("")
+        : "";
 
-const cleanedContent = rawContent
-  .replace(/^```(?:json)?\s*/i, "")
-  .replace(/\s*```$/, "")
-  .trim();
-
-return JSON.parse(cleanedContent);
+  return parsePlannerResponse(rawContent, userMessage);
 };
